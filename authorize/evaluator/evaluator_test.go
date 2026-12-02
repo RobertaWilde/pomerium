@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,7 @@ import (
 	"github.com/pomerium/pomerium/pkg/cryptutil"
 	"github.com/pomerium/pomerium/pkg/grpc/session"
 	"github.com/pomerium/pomerium/pkg/grpc/user"
+	"github.com/pomerium/pomerium/pkg/identityheaders"
 	"github.com/pomerium/pomerium/pkg/policy/criteria"
 	"github.com/pomerium/pomerium/pkg/policy/parser"
 	"github.com/pomerium/pomerium/pkg/storage"
@@ -618,18 +620,43 @@ func TestEvaluator(t *testing.T) {
 		assert.True(t, res.Allow.Value)
 	})
 	t.Run("carry over assertion header", func(t *testing.T) {
+		options = append(options, WithSigningKey(encodedSigningKey))
+
+		signer, err := identityheaders.NewSigner(privateJWK, "from.example.com")
+		require.NoError(t, err)
+		validJWT, err := signer.Sign("x-pomerium-jwt-assertion", "")
+		require.NoError(t, err)
+		validJWTFor, err := signer.Sign("x-pomerium-jwt-assertion-for", "")
+		require.NoError(t, err)
+		expiredSigner, err := identityheaders.NewSigner(
+			privateJWK,
+			"from.example.com",
+			identityheaders.WithSignerClock(func() time.Time {
+				return time.Now().Add(-2 * identityheaders.DefaultTTL)
+			}),
+		)
+		require.NoError(t, err)
+		expiredJWT, err := expiredSigner.Sign("x-pomerium-jwt-assertion", "")
+		require.NoError(t, err)
+
 		tcs := []struct {
 			src             map[string]string
 			jwtAssertionFor string
 		}{
 			{map[string]string{}, ""},
 			{map[string]string{
-				httputil.CanonicalHeaderKey(httputil.HeaderPomeriumJWTAssertion): "identity-a",
-			}, "identity-a"},
+				httputil.CanonicalHeaderKey(httputil.HeaderPomeriumJWTAssertion): validJWT,
+			}, validJWT},
 			{map[string]string{
-				httputil.CanonicalHeaderKey(httputil.HeaderPomeriumJWTAssertionFor): "identity-a",
-				httputil.CanonicalHeaderKey(httputil.HeaderPomeriumJWTAssertion):    "identity-b",
-			}, "identity-a"},
+				httputil.CanonicalHeaderKey(httputil.HeaderPomeriumJWTAssertionFor): validJWTFor,
+				httputil.CanonicalHeaderKey(httputil.HeaderPomeriumJWTAssertion):    validJWT,
+			}, validJWTFor},
+			{map[string]string{
+				httputil.CanonicalHeaderKey(httputil.HeaderPomeriumJWTAssertion): "identity-a",
+			}, ""},
+			{map[string]string{
+				httputil.CanonicalHeaderKey(httputil.HeaderPomeriumJWTAssertion): expiredJWT,
+			}, ""},
 		}
 		for _, tc := range tcs {
 			res, err := eval(t, options, []proto.Message{

@@ -158,6 +158,7 @@ type Policy struct {
 	//
 	//  - X-Pomerium-Jwt-Assertion
 	//  - X-Pomerium-Claim-*
+	//  - X-Pomerium-Claim-*-Sig
 	//
 	PassIdentityHeaders *bool `mapstructure:"pass_identity_headers" yaml:"pass_identity_headers,omitempty"`
 

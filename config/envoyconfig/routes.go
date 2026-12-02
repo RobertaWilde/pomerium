@@ -598,7 +598,9 @@ func getRequestHeadersToRemove(options *config.Options, policy *config.Policy) [
 			httputil.HeaderPomeriumJWTAssertion,
 			httputil.HeaderPomeriumJWTAssertionFor)
 		for headerName := range options.JWTClaimsHeaders {
-			requestHeadersToRemove = append(requestHeadersToRemove, headerName)
+			requestHeadersToRemove = append(requestHeadersToRemove,
+				headerName,
+				httputil.PomeriumJWTHeaderSignatureName(headerName))
 		}
 	}
 	// remove these headers to prevent a user from re-proxying requests through the control plane

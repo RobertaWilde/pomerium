@@ -195,7 +195,9 @@ type Options struct {
 	// SetResponseHeaders to set on all proxied requests. Add a 'disable' key map to turn off.
 	SetResponseHeaders map[string]string `yaml:",omitempty"`
 
-	// List of JWT claims to insert as x-pomerium-claim-* headers on proxied requests
+	// List of JWT claims to insert as x-pomerium-claim-* headers on proxied requests.
+	// Each generated claim header is accompanied by a signed x-pomerium-claim-*-sig
+	// header so upstream applications can verify it.
 	JWTClaimsHeaders JWTClaimHeaders `mapstructure:"jwt_claims_headers" yaml:"jwt_claims_headers,omitempty"`
 
 	// Allowlist of group names/IDs to include in the Pomerium JWT.

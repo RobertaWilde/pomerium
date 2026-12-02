@@ -33,6 +33,8 @@ const (
 	HeaderPomeriumJWTAssertion = "x-pomerium-jwt-assertion"
 	// HeaderPomeriumJWTAssertionFor carries over original user identity from a chain of network calls.
 	HeaderPomeriumJWTAssertionFor = "x-pomerium-jwt-assertion-for"
+	// HeaderPomeriumClaimPrefix is the prefix used for per-claim identity headers.
+	HeaderPomeriumClaimPrefix = "x-pomerium-claim-"
 	// HeaderPomeriumReproxyPolicy is the header key containing the policy to reproxy a request to.
 	HeaderPomeriumReproxyPolicy = "x-pomerium-reproxy-policy"
 	// HeaderPomeriumReproxyPolicyHMAC is an HMAC of the HeaderPomeriumReproxyPolicy header.
@@ -52,6 +54,12 @@ var HeadersContentSecurityPolicy = map[string]string{
 // PomeriumJWTHeaderName returns the header name set by pomerium for given JWT claim field.
 func PomeriumJWTHeaderName(claim string) string {
 	return "x-pomerium-claim-" + claim
+}
+
+// PomeriumJWTHeaderSignatureName returns the header name containing the signature
+// for the identity header with the given name.
+func PomeriumJWTHeaderSignatureName(headerName string) string {
+	return headerName + "-sig"
 }
 
 // BearerToken returns the token from an Authorization header value that uses

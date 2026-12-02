@@ -1487,6 +1487,7 @@ func Test_buildPolicyRoutes(t *testing.T) {
 						"x-pomerium-jwt-assertion",
 						"x-pomerium-jwt-assertion-for",
 						"x-email",
+						"x-email-sig",
 						"x-pomerium-reproxy-policy",
 						"x-pomerium-reproxy-policy-hmac"
 					],

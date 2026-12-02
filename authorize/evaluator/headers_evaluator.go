@@ -3,6 +3,7 @@ package evaluator
 import (
 	"context"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/open-policy-agent/opa/rego"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/pomerium/pomerium/authorize/internal/store"
 	"github.com/pomerium/pomerium/internal/telemetry/metrics"
+	"github.com/pomerium/pomerium/pkg/identityheaders"
 	"github.com/pomerium/pomerium/pkg/logfields"
 	"github.com/pomerium/pomerium/pkg/telemetry/trace"
 )
@@ -27,6 +29,10 @@ type HeadersEvaluator struct {
 	evaluationDuration metric.Int64Histogram
 
 	store *store.Store
+
+	verifierMu    sync.Mutex
+	verifier      *identityheaders.Verifier
+	verifierKeyID string
 }
 
 // NewHeadersEvaluator creates a new HeadersEvaluator.
@@ -41,6 +47,26 @@ func NewHeadersEvaluator(store *store.Store) *HeadersEvaluator {
 
 		store: store,
 	}
+}
+
+func (e *HeadersEvaluator) getVerifier() *identityheaders.Verifier {
+	key := e.store.GetSigningKey()
+	if key == nil {
+		return nil
+	}
+
+	e.verifierMu.Lock()
+	defer e.verifierMu.Unlock()
+
+	if e.verifier == nil || e.verifierKeyID != key.KeyID {
+		verifier, err := identityheaders.NewVerifier(key)
+		if err != nil {
+			return nil
+		}
+		e.verifier = verifier
+		e.verifierKeyID = key.KeyID
+	}
+	return e.verifier
 }
 
 // Evaluate evaluates the headers.rego script.

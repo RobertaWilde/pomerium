@@ -29,6 +29,7 @@ import (
 	configpb "github.com/pomerium/pomerium/pkg/grpc/config"
 	"github.com/pomerium/pomerium/pkg/grpc/session"
 	"github.com/pomerium/pomerium/pkg/grpc/user"
+	"github.com/pomerium/pomerium/pkg/identityheaders"
 	"github.com/pomerium/pomerium/pkg/logfields"
 	"github.com/pomerium/pomerium/pkg/telemetry/requestid"
 )
@@ -89,13 +90,40 @@ func (e *headersEvaluatorEvaluation) fillJWTClaimHeaders(ctx context.Context) er
 	if err != nil {
 		return err
 	}
-	for headerName, claimKey := range e.evaluator.store.GetJWTClaimHeaders() {
+
+	claimHeaders := e.evaluator.store.GetJWTClaimHeaders()
+	if len(claimHeaders) == 0 {
+		return nil
+	}
+
+	signingKey := e.evaluator.store.GetSigningKey()
+	if signingKey == nil {
+		log.Ctx(ctx).Error().Msg("authorize/header-evaluator: missing signing key, not setting identity headers")
+		return nil
+	}
+	signer, err := identityheaders.NewSigner(
+		signingKey,
+		e.getJWTPayloadIss(),
+		identityheaders.WithSignerClock(func() time.Time { return e.now }),
+	)
+	if err != nil {
+		return fmt.Errorf("authorize/header-evaluator: error creating identity header signer: %w", err)
+	}
+
+	for headerName, claimKey := range claimHeaders {
 		claim, ok := claims[claimKey]
-		if !ok {
-			e.response.Headers.Add(headerName, "")
+		value := ""
+		if ok {
+			value = getHeaderStringValue(claim)
+		}
+		signature, err := signer.Sign(headerName, value)
+		if err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("header", headerName).
+				Msg("authorize/header-evaluator: error signing identity header")
 			continue
 		}
-		e.response.Headers.Add(headerName, getHeaderStringValue(claim))
+		e.response.Headers.Add(headerName, value)
+		e.response.Headers.Add(httputil.PomeriumJWTHeaderSignatureName(headerName), signature)
 	}
 	return nil
 }
@@ -212,6 +240,7 @@ func (e *headersEvaluatorEvaluation) fillHeaders(ctx context.Context) error {
 	if err := e.fillJWTClaimHeaders(ctx); err != nil {
 		return err
 	}
+	e.fillJWTAssertionForHeader(ctx)
 	err := e.fillMCPHeaders(ctx)
 	if err != nil {
 		return err
@@ -220,8 +249,67 @@ func (e *headersEvaluatorEvaluation) fillHeaders(ctx context.Context) error {
 	e.fillGoogleCloudServerlessHeaders(ctx)
 	e.fillRoutingKeyHeaders()
 	e.fillSetRequestHeaders(ctx)
+	e.removeCallerIdentityHeaders()
 	e.removeCallerCredentials()
 	return nil
+}
+
+// fillJWTAssertionForHeader preserves the identity from an upstream Pomerium
+// hop, but only when the supplied assertion has a valid signature and has not
+// expired or been replayed.
+func (e *headersEvaluatorEvaluation) fillJWTAssertionForHeader(ctx context.Context) {
+	if e.request.HTTP.Headers == nil {
+		return
+	}
+
+	verifier := e.evaluator.getVerifier()
+	if verifier == nil {
+		return
+	}
+
+	for _, headerName := range []string{
+		httputil.HeaderPomeriumJWTAssertionFor,
+		httputil.HeaderPomeriumJWTAssertion,
+	} {
+		value := e.request.HTTP.Headers[httputil.CanonicalHeaderKey(headerName)]
+		if value == "" {
+			continue
+		}
+		if err := verifier.VerifyAssertion(value); err != nil {
+			log.Ctx(ctx).Debug().Err(err).Str("header", headerName).
+				Msg("authorize/header-evaluator: rejecting unsigned or stale identity header")
+			continue
+		}
+		e.response.Headers.Add(httputil.HeaderPomeriumJWTAssertionFor, value)
+		return
+	}
+}
+
+// removeCallerIdentityHeaders removes every identity header supplied by the
+// caller that Pomerium did not generate itself. This prevents a client from
+// injecting identity headers, including claim headers that are not configured
+// on the route, into the upstream request.
+func (e *headersEvaluatorEvaluation) removeCallerIdentityHeaders() {
+	if e.request.IsInternal {
+		return
+	}
+	for name := range e.request.HTTP.Headers {
+		lower := strings.ToLower(name)
+		if lower != httputil.HeaderPomeriumJWTAssertion &&
+			lower != httputil.HeaderPomeriumJWTAssertionFor &&
+			!strings.HasPrefix(lower, httputil.HeaderPomeriumClaimPrefix) {
+			continue
+		}
+
+		canonicalName := httputil.CanonicalHeaderKey(name)
+		if _, set := e.response.Headers[canonicalName]; set {
+			continue
+		}
+		if slices.Contains(e.response.HeadersToRemove, canonicalName) {
+			continue
+		}
+		e.response.HeadersToRemove = append(e.response.HeadersToRemove, canonicalName)
+	}
 }
 
 // removeCallerCredentials strips the caller's credentials for Pomerium from

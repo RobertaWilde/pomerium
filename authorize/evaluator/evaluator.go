@@ -23,7 +23,6 @@ import (
 	"github.com/pomerium/pomerium/authorize/internal/store"
 	"github.com/pomerium/pomerium/config"
 	"github.com/pomerium/pomerium/internal/errgrouputil"
-	"github.com/pomerium/pomerium/internal/httputil"
 	"github.com/pomerium/pomerium/internal/log"
 	"github.com/pomerium/pomerium/internal/telemetry/metrics"
 	"github.com/pomerium/pomerium/pkg/contextutil"
@@ -412,14 +411,7 @@ func (e *Evaluator) evaluatePolicy(ctx context.Context, req *Request) (*PolicyRe
 }
 
 func (e *Evaluator) evaluateHeaders(ctx context.Context, req *Request) (*HeadersResponse, error) {
-	res, err := e.headersEvaluators.Evaluate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-
-	carryOverJWTAssertion(res.Headers, req.HTTP.Headers)
-
-	return res, nil
+	return e.headersEvaluators.Evaluate(ctx, req)
 }
 
 func (e *Evaluator) getClientCA(policy *config.Policy) (string, error) {
@@ -485,19 +477,4 @@ func safeEval(ctx context.Context, q rego.PreparedEvalQuery, options ...rego.Eva
 	}()
 	resultSet, err = q.Eval(ctx, options...)
 	return resultSet, err
-}
-
-// carryOverJWTAssertion copies assertion JWT from request to response
-// note that src keys are expected to be http.CanonicalHeaderKey
-func carryOverJWTAssertion(dst http.Header, src map[string]string) {
-	jwtForKey := httputil.CanonicalHeaderKey(httputil.HeaderPomeriumJWTAssertionFor)
-	jwtFor, ok := src[jwtForKey]
-	if ok && jwtFor != "" {
-		dst.Add(jwtForKey, jwtFor)
-		return
-	}
-	jwtFor, ok = src[httputil.CanonicalHeaderKey(httputil.HeaderPomeriumJWTAssertion)]
-	if ok && jwtFor != "" {
-		dst.Add(jwtForKey, jwtFor)
-	}
 }

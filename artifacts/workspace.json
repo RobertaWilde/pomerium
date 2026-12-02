@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid63766",
+  "B": "/home/dev/feedback/uid63766",
+  "sha": "b0abba578f90aa795d2bf030d3c798b0bd35e72e",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "pomerium",
+    "repo": "pomerium",
+    "sha": "b0abba578f90aa795d2bf030d3c798b0bd35e72e"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "pomerium",
+    "cloneUrl": "https://github.com/RobertaWilde/pomerium.git"
+  },
+  "at": "2026-12-02T17:28:55.250Z"
+}

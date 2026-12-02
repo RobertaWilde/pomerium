@@ -25,11 +25,13 @@ import (
 	"github.com/pomerium/datasource/pkg/directory"
 	"github.com/pomerium/pomerium/authorize/internal/store"
 	"github.com/pomerium/pomerium/config"
+	"github.com/pomerium/pomerium/internal/httputil"
 	"github.com/pomerium/pomerium/pkg/cryptutil"
 	configpb "github.com/pomerium/pomerium/pkg/grpc/config"
 	"github.com/pomerium/pomerium/pkg/grpc/databroker"
 	"github.com/pomerium/pomerium/pkg/grpc/session"
 	"github.com/pomerium/pomerium/pkg/grpc/user"
+	"github.com/pomerium/pomerium/pkg/identityheaders"
 	"github.com/pomerium/pomerium/pkg/logfields"
 	"github.com/pomerium/pomerium/pkg/nullable"
 	"github.com/pomerium/pomerium/pkg/storage"
@@ -87,6 +89,83 @@ func BenchmarkHeadersEvaluator(b *testing.B) {
 		require.NoError(b, err)
 		_ = res
 	}
+}
+
+func TestHeadersEvaluator_SignedIdentityHeaders(t *testing.T) {
+	t.Parallel()
+
+	privateJWK, publicJWK := newJWK(t)
+	iat := time.Unix(1686870680, 0)
+
+	newEvaluator := func() *HeadersEvaluator {
+		s := store.New()
+		s.UpdateJWTClaimHeaders(config.NewJWTClaimHeaders("email", "groups"))
+		s.UpdateSigningKey(privateJWK)
+		return NewHeadersEvaluator(s)
+	}
+	newRequest := func(incoming http.Header) *Request {
+		req := &Request{
+			HTTP: RequestHTTP{
+				Hostname: "from.example.com",
+				Headers:  make(map[string]string, len(incoming)),
+			},
+			Session: RequestSession{ID: "s1"},
+		}
+		for name, values := range incoming {
+			if len(values) > 0 {
+				req.HTTP.Headers[httputil.CanonicalHeaderKey(name)] = values[0]
+			}
+		}
+		return req
+	}
+
+	ctx := storage.WithQuerier(t.Context(), storage.NewStaticQuerier(
+		&session.Session{Id: "s1", UserId: "u1"},
+		&user.User{Id: "u1", Email: "user@example.com"},
+	))
+
+	output, err := newEvaluator().Evaluate(ctx, newRequest(nil), rego.EvalTime(iat))
+	require.NoError(t, err)
+
+	const emailHeader = "X-Pomerium-Claim-Email"
+	assert.Equal(t, "user@example.com", output.Headers.Get(emailHeader))
+	assert.NotEmpty(t, output.Headers.Get(httputil.PomeriumJWTHeaderSignatureName(emailHeader)),
+		"claim headers must be signed")
+
+	verifier, err := identityheaders.NewVerifier(
+		publicJWK,
+		identityheaders.WithVerifierClock(func() time.Time { return iat }),
+	)
+	require.NoError(t, err)
+	require.NoError(t, verifier.VerifyRequest(output.Headers))
+
+	// Directly setting an identity header with no signature must not make it
+	// past the evaluator.
+	output, err = newEvaluator().Evaluate(ctx, newRequest(http.Header{
+		"X-Pomerium-Claim-Unconfigured": {"attacker@example.com"},
+	}), rego.EvalTime(iat))
+	require.NoError(t, err)
+	assert.Contains(t, output.HeadersToRemove, "X-Pomerium-Claim-Unconfigured")
+
+	// Replaying a captured assertion is rejected: the assertion is valid but
+	// its jti was already consumed.
+	verifier, err = identityheaders.NewVerifier(
+		publicJWK,
+		identityheaders.WithVerifierClock(func() time.Time { return iat }),
+	)
+	require.NoError(t, err)
+	require.NoError(t, verifier.VerifyAssertion(output.Headers.Get(httputil.HeaderPomeriumJWTAssertion)))
+	require.ErrorIs(t, verifier.VerifyAssertion(output.Headers.Get(httputil.HeaderPomeriumJWTAssertion)), identityheaders.ErrReplayedHeader)
+
+	// Modifying a signed claim header invalidates its signature.
+	verifier, err = identityheaders.NewVerifier(
+		publicJWK,
+		identityheaders.WithVerifierClock(func() time.Time { return iat }),
+	)
+	require.NoError(t, err)
+	tampered := output.Headers.Clone()
+	tampered.Set("X-Pomerium-Claim-Email", "attacker@example.com")
+	require.ErrorIs(t, verifier.VerifyRequest(tampered), identityheaders.ErrInvalidSignature)
 }
 
 func TestHeadersEvaluator(t *testing.T) {
