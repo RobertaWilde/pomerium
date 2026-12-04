@@ -122,5 +122,6 @@ func (p *Proxy) getWebauthnState(r *http.Request) (*webauthn.State, error) {
 		SessionStore:            state.sessionStore,
 		RelyingParty:            webauthnutil.GetRelyingParty(r, state.dataBrokerClient),
 		BrandingOptions:         options.BrandingOptions,
+		RecoveryCodes:           p.recoveryCodes,
 	}, nil
 }

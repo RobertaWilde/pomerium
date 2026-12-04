@@ -26,6 +26,7 @@ import (
 	"github.com/pomerium/pomerium/pkg/grpc"
 	"github.com/pomerium/pomerium/pkg/grpc/databroker"
 	"github.com/pomerium/pomerium/pkg/identity"
+	"github.com/pomerium/pomerium/pkg/recoverycode"
 	"github.com/pomerium/pomerium/pkg/storage"
 	"github.com/pomerium/pomerium/pkg/telemetry/trace"
 	"github.com/pomerium/pomerium/proxy/portal"
@@ -60,6 +61,7 @@ type Proxy struct {
 	currentConfig    atomic.Pointer[config.Config]
 	currentRouter    atomic.Pointer[mux.Router]
 	webauthn         *webauthn.Handler
+	recoveryCodes    *recoverycode.Manager
 	tracerProvider   oteltrace.TracerProvider
 	logoProvider     portal.LogoProvider
 	mcp              atomic.Pointer[mcp.Handler]
@@ -101,6 +103,15 @@ func New(ctx context.Context, cfg *config.Config) (*Proxy, error) {
 	}
 	p.OnConfigChange(ctx, cfg)
 	p.webauthn = webauthn.New(p.getWebauthnState)
+	// Recovery codes are the MFA fallback for users without a registered
+	// WebAuthn device. The default ledger is in-process; deployments with
+	// multiple proxy replicas should supply a databroker/DB-backed Store via
+	// recoverycode.NewManager's Store argument.
+	p.recoveryCodes = recoverycode.NewManager(
+		recoverycode.NewMemoryStore(),
+		recoverycode.WithPepper(state.sharedKey),
+		recoverycode.WithAlerter(recoverycode.LogAlerter{}),
+	)
 
 	metrics.AddPolicyCountCallback("pomerium-proxy", func() int64 {
 		return int64(p.currentConfig.Load().Options.NumPolicies())

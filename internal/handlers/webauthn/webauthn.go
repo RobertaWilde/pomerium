@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -25,6 +26,7 @@ import (
 	"github.com/pomerium/pomerium/pkg/grpc/device"
 	"github.com/pomerium/pomerium/pkg/grpc/session"
 	"github.com/pomerium/pomerium/pkg/grpc/user"
+	"github.com/pomerium/pomerium/pkg/recoverycode"
 	"github.com/pomerium/pomerium/pkg/webauthnutil"
 	"github.com/pomerium/pomerium/ui"
 	"github.com/pomerium/webauthn"
@@ -41,7 +43,19 @@ var (
 		urlutil.QueryRedirectURI+" is a required parameter"))
 	errInvalidDeviceCredential = httputil.NewError(http.StatusBadRequest, errors.New(
 		"invalid device credential"))
+	errRecoveryCodeRequired = httputil.NewError(http.StatusBadRequest, errors.New(
+		"recovery_code is a required parameter"))
+	errRecoveryCodesDisabled = httputil.NewError(http.StatusNotImplemented, errors.New(
+		"recovery codes are not configured"))
+	errRecoveryCodeReplayed = httputil.NewError(http.StatusUnauthorized, errors.New(
+		"recovery code has already been used"))
 )
+
+// RecoveryCodeVerifier is the recovery-code fallback seam for the MFA flow.
+// *recoverycode.Manager implements it.
+type RecoveryCodeVerifier interface {
+	VerifyRecoveryCode(ctx context.Context, userID, code string) (*recoverycode.Verification, error)
+}
 
 // State is the state needed by the Handler to handle requests.
 type State struct {
@@ -54,6 +68,10 @@ type State struct {
 	SessionStore            sessions.HandleWriter
 	SharedKey               []byte
 	BrandingOptions         httputil.BrandingOptions
+	// RecoveryCodes optionally enables one-time recovery codes as an MFA
+	// fallback alongside WebAuthn. When nil the recovery_code action returns
+	// 501.
+	RecoveryCodes RecoveryCodeVerifier
 }
 
 // A StateProvider provides state for the handler.
@@ -138,9 +156,58 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request) error {
 		return h.handleRegister(w, r, s)
 	case r.FormValue("action") == "unregister":
 		return h.handleUnregister(w, r, s)
+	case r.FormValue("action") == "recovery_code":
+		return h.handleRecoveryCode(w, r, s)
 	}
 
 	return httputil.NewError(http.StatusNotFound, errors.New(http.StatusText(http.StatusNotFound)))
+}
+
+// handleRecoveryCode verifies a one-time recovery code as the WebAuthn MFA
+// fallback. On a fresh redemption it completes the same session save and
+// redirect as a successful WebAuthn assertion. The recovery-code manager has
+// already consumed the code and rotated the batch; the replacement codes are
+// returned to the client through the manager/HTTP layer for printing.
+func (h *Handler) handleRecoveryCode(w http.ResponseWriter, r *http.Request, state *State) error {
+	if state.RecoveryCodes == nil {
+		return errRecoveryCodesDisabled
+	}
+	redirectURIParam := r.FormValue(urlutil.QueryRedirectURI)
+	if redirectURIParam == "" {
+		return errMissingRedirectURI
+	}
+	code := strings.TrimSpace(r.FormValue("recovery_code"))
+	if code == "" {
+		return errRecoveryCodeRequired
+	}
+
+	verification, err := state.RecoveryCodes.VerifyRecoveryCode(r.Context(), state.Session.GetUserId(), code)
+	if err != nil {
+		return recoveryCodeHTTPError(err)
+	}
+	if verification == nil || !verification.Authenticated {
+		// An idempotent replay of an already-consumed code is not a fresh
+		// factor verification and must not establish the MFA step-up.
+		return errRecoveryCodeReplayed
+	}
+
+	return h.saveSessionAndRedirect(w, r, state, redirectURIParam)
+}
+
+// recoveryCodeHTTPError maps recovery-code domain errors to HTTP errors.
+func recoveryCodeHTTPError(err error) error {
+	switch {
+	case errors.Is(err, recoverycode.ErrBatchExpired):
+		return httputil.NewError(http.StatusGone, err)
+	case errors.Is(err, recoverycode.ErrNoActiveBatch), errors.Is(err, recoverycode.ErrCodesExhausted):
+		return httputil.NewError(http.StatusConflict, err)
+	case errors.Is(err, recoverycode.ErrInvalidArgument):
+		return httputil.NewError(http.StatusBadRequest, err)
+	case errors.Is(err, recoverycode.ErrInvalidCode), errors.Is(err, recoverycode.ErrCodeAlreadyUsed):
+		return httputil.NewError(http.StatusUnauthorized, err)
+	default:
+		return err
+	}
 }
 
 func (h *Handler) handleAuthenticate(w http.ResponseWriter, r *http.Request, state *State) error {
